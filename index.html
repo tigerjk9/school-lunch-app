@@ -2,20 +2,26 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="description" content="학교 이름으로 검색해 오늘·이번 주 급식 메뉴와 알레르기 정보를 확인하는 웹앱">
+    <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="맛있는 급식">
     <meta name="theme-color" content="#f3e8ff">
     <title>맛있는 급식 🍱</title>
-    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8D%B1%3C/text%3E%3C/svg%3E">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gowun+Dodum&display=swap">
+    <script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
     <script src="https://cdn.tailwindcss.com/3.4.16"></script>
     <script src="https://unpkg.com/@babel/standalone@7.26.4/babel.min.js"></script>
 </head>
 <body>
     <div id="root"></div>
-    
+
     <script type="text/babel">
         const { useState, useEffect, useRef } = React;
 
@@ -38,6 +44,13 @@ const NEIS_API_KEY = '6c95ddeef5e0436893e707bf07c7dfc5';
 // ==========================================
 
 const STORAGE_KEY = 'schoolLunchDefaultSchool';
+const ALLERGY_STORAGE_KEY = 'schoolLunchMyAllergies';
+
+// NEIS 알레르기 번호 1~19 (식품의약품안전처 알레르기 유발 식품 표시 순서)
+const ALLERGENS = ['난류', '우유', '메밀', '땅콩', '대두', '밀', '고등어', '게', '새우', '돼지고기',
+  '복숭아', '토마토', '아황산류', '호두', '닭고기', '쇠고기', '오징어', '조개류', '잣'];
+const allergenName = (n) => ALLERGENS[n - 1];
+const isAllergenNo = (n) => Number.isInteger(n) && n >= 1 && n <= ALLERGENS.length;
 
 // 저장된 기본 학교 읽기: 깨졌거나 필드가 빠진 값은 지우고 null
 const loadSavedSchool = () => {
@@ -60,6 +73,27 @@ const saveSchool = (school) => {
 
 const clearSavedSchool = () => {
   try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+};
+
+// 내 알레르기 번호 읽기: 깨진 값은 지우고 빈 목록
+const loadMyAllergies = () => {
+  try {
+    const raw = localStorage.getItem(ALLERGY_STORAGE_KEY);
+    if (raw === null) return [];
+    const list = JSON.parse(raw);
+    if (Array.isArray(list)) return [...new Set(list.filter(isAllergenNo))].sort((a, b) => a - b);
+  } catch (e) {
+    console.warn('저장된 알레르기 정보를 읽지 못했어요:', e);
+  }
+  try { localStorage.removeItem(ALLERGY_STORAGE_KEY); } catch (e) {}
+  return [];
+};
+
+const saveMyAllergies = (list) => {
+  try {
+    if (list.length > 0) localStorage.setItem(ALLERGY_STORAGE_KEY, JSON.stringify(list));
+    else localStorage.removeItem(ALLERGY_STORAGE_KEY);
+  } catch (e) { console.warn('알레르기 저장 실패:', e); }
 };
 
 const neisUrl = (path, params) =>
@@ -90,6 +124,29 @@ const pickLunch = (rows) => rows.find(meal => meal.MMEAL_SC_NM === '중식') || 
 
 // 그 주의 시작일 (일요일)
 const weekStartOf = (date) => new Date(date.getFullYear(), date.getMonth(), date.getDate() - date.getDay());
+
+const decodeEntities = (s) =>
+  s.replace(/&(amp|lt|gt|quot|#39);/g, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[e]));
+
+// NEIS 메뉴 문자열 → [{ name, allergens }]
+// 형식: '쇠고기미역국 (5.6.13.16.)<br/>배추김치 (9.)' 처럼 메뉴마다 <br/>로 나뉘고, 괄호 속 숫자가 알레르기 번호.
+// 괄호 없이 '우유2.'처럼 끝에 번호를 붙여 오는 학교도 있다
+const parseDishes = (ddish) => (ddish || '').split(/<br\s*\/?>/i).map((raw) => {
+  const nums = new Set();
+  const take = (group) => {
+    const list = group.split(/[.,\s]+/).filter(Boolean).map(Number);
+    if (list.length === 0 || !list.every(isAllergenNo)) return false;
+    list.forEach(n => nums.add(n));
+    return true;
+  };
+  const name = decodeEntities(raw.replace(/<[^>]*>/g, ''))
+    .replace(/\(\s*(\d[\d.,\s]*)\)/g, (m, g) => (take(g) ? ' ' : m))
+    // 괄호 없는 번호는 마침표로 끝나는 번호열('2.', '1.5.6.')만 인정한다. '주스 1.5' 같은 소수는 메뉴명으로 둔다
+    .replace(/(^|[^\d.])((?:\d{1,2}\.)+)\s*$/, (m, pre, g) => (take(g) ? pre : m))
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { name, allergens: [...nums].sort((a, b) => a - b) };
+}).filter(dish => dish.name);
 
 // 학교 검색: 300ms 디바운스 + 가장 최근 입력의 응답만 반영
 const useSchoolSearch = (pSize) => {
@@ -135,7 +192,24 @@ const useSchoolSearch = (pSize) => {
     }, 300);
   };
 
-  return { results, loading, status, search, clear };
+  const isOpen = loading || status !== 'idle' || results.length > 0;
+
+  return { results, loading, status, isOpen, search, clear };
+};
+
+// 영역 바깥을 누르면 닫기 (검색 결과·안내)
+// pointerdown이 아니라 click에서 닫는다: 누른 버튼이 먼저 동작한 뒤 닫혀야 레이아웃이 밀려 클릭이 빗나가지 않는다
+const useOutsideClose = (ref, active, onClose) => {
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  useEffect(() => {
+    if (!active) return;
+    const onDown = (e) => {
+      if (ref.current && !ref.current.contains(e.target)) closeRef.current();
+    };
+    document.addEventListener('click', onDown);
+    return () => document.removeEventListener('click', onDown);
+  }, [active]);
 };
 
 const SchoolSearchNotice = ({ status }) => (
@@ -145,6 +219,120 @@ const SchoolSearchNotice = ({ status }) => (
       : '🔍 검색 결과가 없어요. 학교 이름을 다시 확인해 주세요'}
   </div>
 );
+
+// 학교 검색 결과: 항목이 버튼이라 Tab·Enter로 고를 수 있고, ↑↓로 이동, Esc로 닫는다
+const SchoolResultList = ({ results, onSelect, onClose, inputRef, className, variant }) => {
+  const onKeyDown = (e) => {
+    const items = [...e.currentTarget.querySelectorAll('button')];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      (items[i + 1] || items[i] || items[0]).focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (i <= 0) inputRef.current.focus();
+      else items[i - 1].focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      inputRef.current.focus();
+    }
+  };
+  return (
+    <ul className={className} aria-label="검색된 학교" onKeyDown={onKeyDown}>
+      {results.map((school, idx) => (
+        <li key={`${school.SD_SCHUL_CODE}-${idx}`} className="border-b border-gray-100 last:border-b-0">
+          <button
+            type="button"
+            onClick={(e) => onSelect(school, e)}
+            className={`block w-full text-left transition-all focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-inset focus-visible:ring-purple-400 ${
+              variant === 'settings'
+                ? 'px-5 py-4 hover:bg-gradient-to-r hover:from-purple-50 hover:to-pink-50 focus-visible:bg-purple-50'
+                : 'px-4 py-3 hover:bg-purple-50 focus-visible:bg-purple-50'
+            }`}
+          >
+            {variant === 'settings' ? (
+              <>
+                <span className="block font-bold text-lg text-gray-800 mb-1">🏫 {school.SCHUL_NM}</span>
+                <span className="block text-sm text-gray-600">📍 {school.ORG_RDNMA || school.ORG_RDNZC}</span>
+              </>
+            ) : (
+              <>
+                <span className="block font-bold text-gray-800">{school.SCHUL_NM}</span>
+                <span className="block text-sm text-gray-600">{school.ORG_RDNMA || school.ORG_RDNZC}</span>
+                <span className="block text-xs text-gray-600">{school.ATPT_OFCDC_SC_NM}</span>
+              </>
+            )}
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+};
+
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
+
+// 대화상자: Esc·바깥 클릭으로 닫고, 열리면 안으로 포커스, 닫히면 연 버튼으로 포커스를 돌려준다
+const Modal = ({ titleId, onClose, children }) => {
+  const panelRef = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const opener = document.activeElement;
+    const panel = panelRef.current;
+    panel.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeRef.current();
+      } else if (e.key === 'Tab') {
+        const items = [...panel.querySelectorAll(FOCUSABLE)];
+        if (items.length === 0) return;
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        } else if (!panel.contains(document.activeElement)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      document.body.style.overflow = prevOverflow;
+      if (opener && typeof opener.focus === 'function' && document.contains(opener)) opener.focus();
+    };
+  }, []);
+
+  return (
+    <div
+      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-3 sm:p-4"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto focus:outline-none"
+      >
+        {children}
+      </div>
+    </div>
+  );
+};
 
 const SchoolLunchApp = () => {
   const [schoolName, setSchoolName] = useState('');
@@ -159,9 +347,21 @@ const SchoolLunchApp = () => {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsSchoolInput, setSettingsSchoolInput] = useState('');
   const [showInfo, setShowInfo] = useState(false);
+  const [myAllergies, setMyAllergies] = useState(loadMyAllergies);
+  const [toast, setToast] = useState(null);
+  const toastTimerRef = useRef(null);
   const mealReqRef = useRef(0); // 급식 요청 번호 (가장 최근 요청만 반영)
+  const shownWeekRef = useRef(null); // 지금 화면에 빠짐없이 표시된 주의 시작일(ms). 조회 중·실패·다른 보기면 null
   const schoolSearch = useSchoolSearch(100);
   const settingsSearch = useSchoolSearch(20);
+  const schoolInputRef = useRef(null);
+  const schoolBoxRef = useRef(null);
+  const settingsInputRef = useRef(null);
+  const settingsBoxRef = useRef(null);
+
+  useOutsideClose(schoolBoxRef, schoolSearch.isOpen, schoolSearch.clear);
+  useOutsideClose(settingsBoxRef, settingsSearch.isOpen, settingsSearch.clear);
+  useEffect(() => () => clearTimeout(toastTimerRef.current), []);
 
   // 로컬스토리지에서 데이터 불러오기 (자동 조회 제거)
   useEffect(() => {
@@ -173,6 +373,13 @@ const SchoolLunchApp = () => {
       setSchoolName(defaultSchool.name);
     }
   }, []);
+
+  // 잠깐 떴다 사라지는 안내
+  const showToast = (message) => {
+    clearTimeout(toastTimerRef.current);
+    setToast(message);
+    toastTimerRef.current = setTimeout(() => setToast(null), 3000);
+  };
 
   // 음식 이모지 매칭
   const getFoodEmoji = (foodName) => {
@@ -209,22 +416,16 @@ const SchoolLunchApp = () => {
     return '🍽️';
   };
 
-  // 알레르기 정보 하이라이트
-  const highlightAllergens = (text) => {
-    const allergens = ['대두', '밀', '우유', '계란', '땅콩', '새우', '게', '오징어', '고등어', '돼지고기', '복숭아', '토마토'];
-    let highlighted = text;
-    
-    allergens.forEach(allergen => {
-      if (text.includes(allergen)) {
-        highlighted = highlighted.replace(
-          new RegExp(allergen, 'g'),
-          `<span class="allergen">${allergen}</span>`
-        );
-      }
-    });
-    
-    return highlighted;
+  // 내 알레르기 고르기 (바로 저장)
+  const toggleAllergy = (n) => {
+    const next = myAllergies.includes(n)
+      ? myAllergies.filter(x => x !== n)
+      : [...myAllergies, n].sort((a, b) => a - b);
+    setMyAllergies(next);
+    saveMyAllergies(next);
   };
+  const isMine = (n) => myAllergies.includes(n);
+  const hasMine = (dish) => dish.allergens.some(isMine);
 
   // 날짜 포맷팅 (YYYYMMDD)
   const formatDate = (date) => {
@@ -248,21 +449,28 @@ const SchoolLunchApp = () => {
   // 진행 중인 급식 요청을 무효로 만들어 늦게 온 응답이 화면을 덮지 못하게
   const cancelMealRequests = () => {
     mealReqRef.current++;
+    shownWeekRef.current = null;
     setLoading(false);
+  };
+
+  // 학교 없이 조회하려 할 때: 안내하고 학교 검색칸으로
+  const askForSchool = () => {
+    showToast('🏫 학교를 먼저 검색하고 선택해주세요!');
+    if (schoolInputRef.current) schoolInputRef.current.focus();
   };
 
   // 급식 데이터 가져오기 (학교를 인자로 받아 상태 반영 지연과 무관하게 조회)
   const fetchMealData = async (date, school = selectedSchool) => {
     if (!school) {
-      alert('학교를 먼저 검색하고 선택해주세요!');
+      askForSchool();
       return;
     }
 
     const reqId = ++mealReqRef.current;
+    shownWeekRef.current = null;
     setLoading(true);
     setFetchError(null);
     setHasQueried(true);
-    console.log('🔍 급식 조회 - 날짜:', date, '포맷된 날짜:', formatDate(date));
     try {
       const rows = await fetchNeisRows(mealUrl(school, date), 'mealServiceDietInfo');
       if (reqId !== mealReqRef.current) return; // 더 최근 요청이 있으면 버린다
@@ -276,30 +484,35 @@ const SchoolLunchApp = () => {
     setLoading(false);
   };
 
-  // 주간 데이터 가져오기 (7일 병렬, 하루라도 실패하면 오류)
+  // 주간 데이터 가져오기 (7일 병렬, 실패한 날만 따로 표시하고 모두 실패하면 오류)
   const fetchWeeklyData = async (date = selectedDate, school = selectedSchool) => {
     if (!school) {
-      alert('학교를 먼저 검색하고 선택해주세요!');
+      askForSchool();
       return;
     }
 
     const reqId = ++mealReqRef.current;
+    shownWeekRef.current = null;
     setLoading(true);
     setFetchError(null);
     setHasQueried(true);
     const start = weekStartOf(date);
     const days = Array.from({ length: 7 }, (_, i) =>
       new Date(start.getFullYear(), start.getMonth(), start.getDate() + i));
-    try {
-      const results = await Promise.all(
-        days.map(d => fetchNeisRows(mealUrl(school, d), 'mealServiceDietInfo')));
-      if (reqId !== mealReqRef.current) return;
-      setWeeklyData(days.map((d, i) => ({ date: d, data: pickLunch(results[i]) })));
-    } catch (error) {
-      if (reqId !== mealReqRef.current) return;
-      console.error('Error fetching weekly data:', error);
+    const results = await Promise.allSettled(
+      days.map(d => fetchNeisRows(mealUrl(school, d), 'mealServiceDietInfo')));
+    if (reqId !== mealReqRef.current) return;
+    const failed = results.filter(r => r.status === 'rejected');
+    if (failed.length === results.length) {
+      console.error('Error fetching weekly data:', failed[0].reason);
       setWeeklyData([]);
-      setFetchError(error.message);
+      setFetchError(failed[0].reason.message);
+    } else {
+      if (failed.length > 0) console.warn(`주간 급식 중 ${failed.length}일을 불러오지 못했어요:`, failed[0].reason);
+      setWeeklyData(days.map((d, i) => (results[i].status === 'fulfilled'
+        ? { date: d, data: pickLunch(results[i].value) }
+        : { date: d, data: null, failed: true })));
+      if (failed.length === 0) shownWeekRef.current = start.getTime();
     }
     setLoading(false);
   };
@@ -309,6 +522,22 @@ const SchoolLunchApp = () => {
     if (viewMode === 'weekly') fetchWeeklyData(date, school);
     else fetchMealData(date, school);
   };
+
+  // 날짜 바꾸기 (달력·이전·다음 공용)
+  const changeDate = (newDate) => {
+    setSelectedDate(newDate);
+    if (!selectedSchool) return; // 학교를 고르기 전에는 날짜만 바꾼다
+    if (viewMode === 'daily') {
+      fetchMealData(newDate);
+    } else {
+      // 주간 보기: 같은 주가 이미 빠짐없이 표시돼 있을 때만 건너뛴다.
+      // 조회 중(다른 주를 받는 중)이거나 일부 실패면 그 주를 다시 조회해 진행 중인 요청을 무효로 만든다
+      if (shownWeekRef.current !== weekStartOf(newDate).getTime()) fetchWeeklyData(newDate);
+    }
+  };
+
+  const shiftDate = (days) => changeDate(
+    new Date(selectedDate.getFullYear(), selectedDate.getMonth(), selectedDate.getDate() + days));
 
   // 학교 적용 (메인·설정 공용): 학교가 바뀌면 이전 결과를 비우고, 조회한 적이 있으면 새 학교로 다시 조회
   const applySchool = (schoolData) => {
@@ -334,10 +563,11 @@ const SchoolLunchApp = () => {
     address: school.ORG_RDNMA,
   });
 
-  // 학교 선택
-  const selectSchool = (school) => {
+  // 학교 선택 (키보드로 골랐으면 검색칸으로 포커스를 돌려준다. 터치로 골랐을 때는 자판이 뜨지 않게 그대로)
+  const selectSchool = (school, e) => {
     schoolSearch.clear();
     applySchool(toSchoolData(school));
+    if (e && e.detail === 0 && schoolInputRef.current) schoolInputRef.current.focus();
   };
 
   // 설정에서 학교 선택
@@ -345,9 +575,47 @@ const SchoolLunchApp = () => {
     const schoolData = toSchoolData(school);
     settingsSearch.clear();
     applySchool(schoolData);
-    alert(`✅ ${schoolData.name}이(가) 기본 학교로 설정되었습니다!`);
+    showToast(`✅ ${schoolData.name}이(가) 기본 학교로 설정되었습니다!`);
     setShowSettings(false);
     setSettingsSchoolInput('');
+  };
+
+  const closeSettings = () => {
+    setShowSettings(false);
+    settingsSearch.clear();
+    setSettingsSchoolInput('');
+  };
+
+  // 검색칸 키보드: ↓ 결과로, Esc 닫기
+  const onSearchKeyDown = (e, search, boxRef) => {
+    if (e.key === 'ArrowDown' && search.results.length > 0) {
+      e.preventDefault();
+      const first = boxRef.current && boxRef.current.querySelector('ul button');
+      if (first) first.focus();
+    } else if (e.key === 'Escape' && search.isOpen) {
+      e.preventDefault();
+      e.stopPropagation();
+      e.nativeEvent.stopImmediatePropagation();
+      search.clear();
+    }
+  };
+
+  // 모두 처음 상태로
+  const resetAll = () => {
+    cancelMealRequests();
+    setMealData(null);
+    setWeeklyData([]);
+    setFetchError(null);
+    setHasQueried(false);
+    setViewMode('daily');
+    setSelectedSchool(null);
+    setSchoolName('');
+    schoolSearch.clear();
+    setSelectedDate(new Date());
+    clearSavedSchool(); // 저장된 기본 학교도 지우기 (모든 설정 초기화)
+    setMyAllergies([]);
+    saveMyAllergies([]);
+    showToast('🔄 처음 상태로 돌렸어요');
   };
 
   // 주간 카드 → 그 날짜의 일별 보기
@@ -366,7 +634,17 @@ const SchoolLunchApp = () => {
     return `${start.getMonth() + 1}/${start.getDate()} 주 급식`;
   };
 
+  const dailyDishes = mealData ? parseDishes(mealData.DDISH_NM) : [];
+  const dailyMine = [...new Set(dailyDishes.flatMap(d => d.allergens.filter(isMine)))].sort((a, b) => a - b);
+  const weekFailed = weeklyData.some(d => d.failed);
+  const stepUnit = viewMode === 'weekly' ? '주' : '날';
+  const stepDays = viewMode === 'weekly' ? 7 : 1;
+
   const cardStyle = { background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)' };
+  const iconButtonClass = 'bg-white w-11 h-11 sm:w-12 sm:h-12 flex items-center justify-center rounded-full shadow-lg active:shadow-md transition-all active:scale-95';
+  const inputBaseClass = 'w-full py-3 border-2 border-purple-200 rounded-xl placeholder:text-gray-500 focus:outline-none focus:border-purple-600 focus:ring-4 focus:ring-purple-200';
+  const inputClass = `${inputBaseClass} px-4`;
+  const stepButtonClass = 'shrink-0 w-11 rounded-xl border-2 border-purple-200 bg-white text-purple-700 font-bold active:scale-95 transition-all';
 
   return (
     <div className="min-h-screen p-3 sm:p-4 font-['Gowun_Dodum'] overflow-x-hidden" style={{
@@ -388,44 +666,47 @@ const SchoolLunchApp = () => {
         zIndex: 0
       }} />
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Gowun+Dodum&display=swap');
-        
         * {
           -webkit-tap-highlight-color: transparent;
-          -webkit-touch-callout: none;
         }
-        
+
         body {
-          -webkit-user-select: none;
-          user-select: none;
           overscroll-behavior: none;
         }
-        
-        input, button, textarea {
-          -webkit-user-select: text;
-          user-select: text;
+
+        :focus-visible {
+          outline: 3px solid #7c3aed;
+          outline-offset: 2px;
         }
-        
+
         .allergen {
+          display: inline-block;
           background-color: #FFE4E1;
-          color: #DC143C;
+          color: #B91C1C;
           padding: 2px 6px;
           border-radius: 4px;
           font-weight: bold;
+          font-size: 0.85em;
+          line-height: 1.4;
         }
-        
+
+        .allergen-mine {
+          background-color: #DC2626;
+          color: #FFFFFF;
+        }
+
         .meal-card {
           transition: all 0.3s ease;
           animation: fadeInUp 0.5s ease;
         }
-        
+
         @media (hover: hover) {
           .meal-card:hover {
             transform: translateY(-5px);
             box-shadow: 0 20px 40px rgba(0,0,0,0.1);
           }
         }
-        
+
         @keyframes fadeInUp {
           from {
             opacity: 0;
@@ -436,23 +717,28 @@ const SchoolLunchApp = () => {
             transform: translateY(0);
           }
         }
-        
+
         .emoji-float {
           animation: float 3s ease-in-out infinite;
         }
-        
+
         @keyframes float {
           0%, 100% { transform: translateY(0px); }
           50% { transform: translateY(-10px); }
         }
-        
+
+        @media (prefers-reduced-motion: reduce) {
+          .emoji-float, .meal-card { animation: none; }
+          .meal-card, .meal-card:hover { transition: none; transform: none; }
+        }
+
         .gradient-text {
-          background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+          background: linear-gradient(135deg, #5a67d8 0%, #6b3fa0 100%);
           -webkit-background-clip: text;
           -webkit-text-fill-color: transparent;
           background-clip: text;
         }
-        
+
         @media (max-width: 640px) {
           .text-5xl { font-size: 2rem; }
           .text-4xl { font-size: 1.875rem; }
@@ -462,12 +748,12 @@ const SchoolLunchApp = () => {
           .text-lg { font-size: 0.95rem; }
           .text-sm { font-size: 0.85rem; }
           .text-xs { font-size: 0.75rem; }
-          
+
           .gap-3 { gap: 0.5rem; }
           .gap-4 { gap: 0.75rem; }
           .gap-6 { gap: 1rem; }
           .gap-8 { gap: 1.25rem; }
-          
+
           .p-3 { padding: 0.5rem; }
           .p-4 { padding: 0.75rem; }
           .p-6 { padding: 1rem; }
@@ -478,99 +764,76 @@ const SchoolLunchApp = () => {
       `}</style>
 
       <div className="max-w-6xl mx-auto relative" style={{ zIndex: 10 }}>
-        {/* 헤더 */}
-        <div className="text-center mb-6 sm:mb-8 pt-4 sm:pt-8 pb-4 sm:pb-6 px-4 sm:px-6 relative flex flex-col items-center">
+        {/* 헤더 (좁은 화면에서는 버튼을 제목 위 한 줄로) */}
+        <div className="text-center mb-6 sm:mb-8 pt-2 sm:pt-4 lg:pt-8 pb-4 sm:pb-6 px-1 sm:px-6 relative flex flex-col items-center">
+          <div className="self-end flex gap-2 sm:gap-3 mb-3 lg:mb-0 lg:absolute lg:top-0 lg:right-0">
+            <button type="button" onClick={resetAll} className={iconButtonClass} title="초기화" aria-label="초기화 (학교·알레르기 설정 지우기)">
+              <span className="text-xl sm:text-2xl" aria-hidden="true">🔄</span>
+            </button>
+            <button type="button" onClick={() => setShowSettings(true)} className={iconButtonClass} title="설정" aria-label="설정">
+              <span className="text-xl sm:text-2xl" aria-hidden="true">⚙️</span>
+            </button>
+            <button type="button" onClick={() => setShowInfo(true)} className={iconButtonClass} title="정보" aria-label="만든 이 정보">
+              <span className="text-xl sm:text-2xl" aria-hidden="true">ℹ️</span>
+            </button>
+          </div>
+
           <div className="inline-block px-6 sm:px-12 py-4 sm:py-6 rounded-3xl shadow-2xl" style={{
             background: 'linear-gradient(135deg, rgba(147, 51, 234, 0.95) 0%, rgba(219, 39, 119, 0.95) 100%)',
             backdropFilter: 'blur(10px)',
             border: '2px solid rgba(255, 255, 255, 0.3)'
           }}>
             <h1 className="text-3xl sm:text-5xl font-bold text-white mb-2 sm:mb-3 flex items-center justify-center gap-2 sm:gap-3 flex-wrap">
-              <span className="emoji-float">🍱</span>
+              <span className="emoji-float" aria-hidden="true">🍱</span>
               <span>맛있는 급식</span>
-              <span className="emoji-float" style={{animationDelay: '1s'}}>🍱</span>
+              <span className="emoji-float" style={{animationDelay: '1s'}} aria-hidden="true">🍱</span>
             </h1>
             <p className="text-white text-sm sm:text-lg">오늘의 점심 메뉴를 확인해보세요!</p>
-          </div>
-          
-          <div className="absolute top-0 right-0 flex gap-2 sm:gap-3">
-            <button
-              onClick={() => {
-                cancelMealRequests();
-                setMealData(null);
-                setWeeklyData([]);
-                setFetchError(null);
-                setHasQueried(false);
-                setViewMode('daily');
-                setSelectedSchool(null);
-                setSchoolName('');
-                schoolSearch.clear();
-                setSelectedDate(new Date());
-                clearSavedSchool(); // 저장된 기본 학교도 지우기 (모든 설정 초기화)
-              }}
-              className="bg-white p-2 sm:p-3 rounded-full shadow-lg active:shadow-md transition-all active:scale-95"
-              title="초기화"
-            >
-              <span className="text-xl sm:text-2xl">🔄</span>
-            </button>
-            <button
-              onClick={() => setShowSettings(true)}
-              className="bg-white p-2 sm:p-3 rounded-full shadow-lg active:shadow-md transition-all active:scale-95"
-              title="설정"
-            >
-              <span className="text-xl sm:text-2xl">⚙️</span>
-            </button>
-            <button
-              onClick={() => setShowInfo(true)}
-              className="bg-white p-2 sm:p-3 rounded-full shadow-lg active:shadow-md transition-all active:scale-95"
-              title="정보"
-            >
-              <span className="text-xl sm:text-2xl">ℹ️</span>
-            </button>
           </div>
         </div>
 
         {/* 설정 모달 */}
         {showSettings && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-3 sm:p-4">
-            <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto">
+          <Modal titleId="settings-title" onClose={closeSettings}>
               <div className="flex justify-between items-center mb-6">
-                <h2 className="text-2xl font-bold gradient-text">⚙️ 설정</h2>
+                <h2 id="settings-title" className="text-2xl font-bold gradient-text">⚙️ 설정</h2>
                 <button
-                  onClick={() => {
-                    setShowSettings(false);
-                    settingsSearch.clear();
-                    setSettingsSchoolInput('');
-                  }}
-                  className="text-gray-500 hover:text-gray-700 text-2xl hover:rotate-90 transition-all"
+                  type="button"
+                  onClick={closeSettings}
+                  aria-label="설정 닫기"
+                  className="w-11 h-11 flex items-center justify-center rounded-full text-gray-600 hover:text-gray-800 text-2xl hover:rotate-90 transition-all"
                 >
                   ✕
                 </button>
               </div>
               <div className="space-y-6">
                 <div>
-                  <label className="block text-lg font-bold mb-3 text-gray-700">현재 선택된 학교</label>
+                  <h3 className="block text-lg font-bold mb-3 text-gray-700">현재 선택된 학교</h3>
                   <div className="px-5 py-4 bg-gradient-to-r from-purple-50 to-pink-50 rounded-xl border-2 border-purple-200 text-lg font-bold">
                     {selectedSchool ? `🏫 ${selectedSchool.name}` : '선택된 학교 없음'}
                   </div>
                 </div>
-                
-                <div className="relative">
-                  <label className="block text-lg font-bold mb-3 text-gray-700">🔍 학교 검색 및 선택</label>
+
+                <div className="relative" ref={settingsBoxRef}>
+                  <label htmlFor="settings-school-search" className="block text-lg font-bold mb-3 text-gray-700">🔍 학교 검색 및 선택</label>
                   <input
+                    id="settings-school-search"
+                    ref={settingsInputRef}
                     type="text"
+                    autoComplete="off"
                     value={settingsSchoolInput}
                     onChange={(e) => {
                       setSettingsSchoolInput(e.target.value);
                       settingsSearch.search(e.target.value);
                     }}
+                    onKeyDown={(e) => onSearchKeyDown(e, settingsSearch, settingsBoxRef)}
                     placeholder="학교명을 입력하세요 (자동완성)"
-                    className="w-full px-5 py-4 border-2 border-purple-200 rounded-xl focus:outline-none focus:border-purple-400 text-lg"
+                    className={`${inputBaseClass} px-5 py-4 text-lg`}
                   />
-                  
+
                   {settingsSearch.loading && (
-                    <div className="absolute right-5 top-16 text-purple-600 font-bold">
-                      <span className="animate-spin inline-block">🔍</span> 검색중...
+                    <div className="absolute right-5 top-16 text-purple-600 font-bold pointer-events-none" role="status">
+                      <span className="animate-spin inline-block" aria-hidden="true">🔍</span> 검색중...
                     </div>
                   )}
 
@@ -581,47 +844,65 @@ const SchoolLunchApp = () => {
                   )}
 
                   {settingsSearch.results.length > 0 && (
-                    <div className="mt-3 bg-white border-2 border-purple-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
-                      {settingsSearch.results.map((school, idx) => (
-                        <div
-                          key={idx}
-                          onClick={() => selectSchoolInSettings(school)}
-                          className="px-5 py-4 hover:bg-gradient-to-r hover:from-purple-50 hover:to-pink-50 cursor-pointer border-b last:border-b-0 transition-all"
-                        >
-                          <div className="font-bold text-lg text-gray-800 mb-1">🏫 {school.SCHUL_NM}</div>
-                          <div className="text-sm text-gray-600">📍 {school.ORG_RDNMA || school.ORG_RDNZC}</div>
-                        </div>
-                      ))}
-                    </div>
+                    <SchoolResultList
+                      results={settingsSearch.results}
+                      onSelect={selectSchoolInSettings}
+                      onClose={settingsSearch.clear}
+                      inputRef={settingsInputRef}
+                      variant="settings"
+                      className="mt-3 bg-white border-2 border-purple-200 rounded-xl shadow-xl max-h-60 overflow-y-auto"
+                    />
                   )}
                 </div>
-                
+
+                <fieldset>
+                  <legend className="block text-lg font-bold mb-1 text-gray-700">⚠️ 내 알레르기</legend>
+                  <p className="text-sm text-gray-600 mb-3">고른 식품이 들어간 메뉴를 빨갛게 표시해요</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {ALLERGENS.map((name, i) => {
+                      const n = i + 1;
+                      const on = isMine(n);
+                      return (
+                        <label
+                          key={n}
+                          className={`flex items-center gap-2 min-h-[44px] px-3 rounded-lg border-2 cursor-pointer text-sm transition-all focus-within:ring-4 focus-within:ring-purple-200 ${
+                            on ? 'border-red-400 bg-red-50 text-red-800 font-bold' : 'border-gray-200 text-gray-700'
+                          }`}
+                        >
+                          <input type="checkbox" checked={on} onChange={() => toggleAllergy(n)} className="w-4 h-4 shrink-0 accent-red-600" />
+                          <span>{n}. {name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
                 <div className="bg-gradient-to-r from-blue-50 to-purple-50 p-5 rounded-xl border-2 border-blue-200">
                   <p className="text-sm text-gray-700 leading-relaxed text-center">
                     💡 학교를 선택하면 자동으로 기본 학교로 저장되어<br/>다음 방문 시 자동으로 로드됩니다
                   </p>
                 </div>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {/* 정보 모달 */}
         {showInfo && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-3 sm:p-4">
-            <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl max-h-[90vh] overflow-y-auto">
+          <Modal titleId="info-title" onClose={() => setShowInfo(false)}>
               <div className="flex justify-between items-center mb-6">
-                <h2 className="text-2xl font-bold gradient-text">만든 이</h2>
+                <h2 id="info-title" className="text-2xl font-bold gradient-text">만든 이</h2>
                 <button
+                  type="button"
                   onClick={() => setShowInfo(false)}
-                  className="text-gray-500 hover:text-gray-700 text-2xl hover:rotate-90 transition-all"
+                  aria-label="정보 닫기"
+                  className="w-11 h-11 flex items-center justify-center rounded-full text-gray-600 hover:text-gray-800 text-2xl hover:rotate-90 transition-all"
                 >
                   ✕
                 </button>
               </div>
               <div className="space-y-4">
                 <div className="text-center mb-6">
-                  <div className="text-6xl mb-3">🍱</div>
+                  <div className="text-6xl mb-3" aria-hidden="true">🍱</div>
                   <h3 className="text-2xl font-bold gradient-text mb-2">맛있는 급식</h3>
                   <p className="text-gray-600 text-sm">학교 급식 정보를 쉽고 간편하게 확인하세요</p>
                 </div>
@@ -639,106 +920,109 @@ const SchoolLunchApp = () => {
                   <p className="text-sm text-gray-700 leading-relaxed mb-3">
                     <strong>🔗 더 알아보기</strong>
                   </p>
-                  <a 
-                    href="https://litt.ly/dot_connector" 
-                    target="_blank" 
+                  <a
+                    href="https://litt.ly/dot_connector"
+                    target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-block w-full text-center bg-gradient-to-r from-blue-400 to-cyan-400 text-white py-2 px-4 rounded-xl font-bold hover:from-blue-500 hover:to-cyan-500 transition-all"
+                    className="inline-block w-full text-center bg-gradient-to-r from-blue-600 to-cyan-700 text-white py-3 px-4 rounded-xl font-bold hover:from-blue-700 hover:to-cyan-800 transition-all"
                   >
                     닷커넥터 방문하기 →
                   </a>
                 </div>
               </div>
-            </div>
-          </div>
+          </Modal>
         )}
 
         {/* 컨트롤 패널 (검색 드롭다운이 아래 급식 카드에 가리지 않도록 위로) */}
             <div className="rounded-3xl shadow-xl p-4 sm:p-6 mb-4 sm:mb-6" style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)', position: 'relative', zIndex: 20 }}>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 sm:gap-4 mb-3 sm:mb-4">
                 {/* 학교 검색 */}
-                <div className="relative">
-                  <label className="block text-sm font-medium mb-2 text-gray-700">🏫 학교 검색</label>
+                <div className="relative" ref={schoolBoxRef}>
+                  <label htmlFor="school-search" className="block text-sm font-medium mb-2 text-gray-700">🏫 학교 검색</label>
                   <input
+                    id="school-search"
+                    ref={schoolInputRef}
                     type="text"
+                    autoComplete="off"
                     value={schoolName}
                     onChange={(e) => {
                       setSchoolName(e.target.value);
                       schoolSearch.search(e.target.value);
                     }}
+                    onKeyDown={(e) => onSearchKeyDown(e, schoolSearch, schoolBoxRef)}
                     placeholder="학교명을 입력하세요 (예: 서울고등학교)"
-                    className="w-full px-4 py-3 border-2 border-purple-200 rounded-xl focus:outline-none focus:border-purple-400"
+                    className={inputClass}
                   />
                   {schoolSearch.loading && (
-                    <div className="absolute right-4 top-11 text-purple-500">
+                    <div className="absolute right-4 top-11 text-purple-700 pointer-events-none" role="status">
                       검색중...
                     </div>
                   )}
 
-                  {/* 검색 결과 없음·오류 안내 */}
+                  {/* 검색 결과 없음·오류 안내 (선택된 학교 표시를 가리지 않도록 제자리에) */}
                   {!schoolSearch.loading && schoolSearch.status !== 'idle' && (
-                    <div className="absolute z-10 w-full mt-2 bg-white border-2 border-purple-200 rounded-xl shadow-xl" role="status">
+                    <div className="mt-2 bg-white border-2 border-purple-200 rounded-xl" role="status">
                       <SchoolSearchNotice status={schoolSearch.status} />
                     </div>
                   )}
 
                   {/* 검색 결과 드롭다운 */}
                   {schoolSearch.results.length > 0 && (
-                    <div className="absolute z-10 w-full mt-2 bg-white border-2 border-purple-200 rounded-xl shadow-xl max-h-60 overflow-y-auto">
-                      {schoolSearch.results.map((school, idx) => (
-                        <div
-                          key={idx}
-                          onClick={() => selectSchool(school)}
-                          className="px-4 py-3 hover:bg-purple-50 cursor-pointer border-b border-gray-100 last:border-b-0"
-                        >
-                          <div className="font-bold text-gray-800">{school.SCHUL_NM}</div>
-                          <div className="text-sm text-gray-600">
-                            {school.ORG_RDNMA || school.ORG_RDNZC}
-                          </div>
-                          <div className="text-xs text-gray-500">
-                            {school.ATPT_OFCDC_SC_NM}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <SchoolResultList
+                      results={schoolSearch.results}
+                      onSelect={selectSchool}
+                      onClose={schoolSearch.clear}
+                      inputRef={schoolInputRef}
+                      variant="main"
+                      className="absolute z-10 w-full mt-2 bg-white border-2 border-purple-200 rounded-xl shadow-xl max-h-60 overflow-y-auto"
+                    />
                   )}
-                  
+
                   {selectedSchool && (
                     <div className="mt-2 px-3 py-2 bg-green-50 border-2 border-green-200 rounded-xl text-sm">
                       <strong className="text-green-700">✓ 선택됨:</strong> {selectedSchool.name}
                     </div>
                   )}
                 </div>
-                
+
                 {/* 날짜 선택 */}
                 <div>
-                  <label className="block text-sm font-medium mb-2 text-gray-700">📅 날짜 선택</label>
-                  <input
-                    type="date"
-                    value={formatDateForInput(selectedDate)}
-                    onChange={(e) => {
-                      if (!e.target.value) return; // 날짜를 지우면 무시
-                      // 로컬 시간 기준으로 날짜 생성
-                      const [year, month, day] = e.target.value.split('-').map(Number);
-                      const newDate = new Date(year, month - 1, day);
-                      if (isNaN(newDate.getTime())) return;
-                      setSelectedDate(newDate);
-                      if (viewMode === 'daily') {
-                        fetchMealData(newDate);
-                      } else {
-                        // 주간 보기: 다른 주(또는 아직 표가 없으면)면 그 주를 다시 조회
-                        const sameWeek = weeklyData.length > 0 && !fetchError
-                          && weekStartOf(newDate).getTime() === weeklyData[0].date.getTime();
-                        if (!sameWeek) fetchWeeklyData(newDate);
-                      }
-                    }}
-                    className="w-full px-4 py-3 border-2 border-purple-200 rounded-xl focus:outline-none focus:border-purple-400"
-                  />
+                  <label htmlFor="meal-date" className="block text-sm font-medium mb-2 text-gray-700">📅 날짜 선택</label>
+                  <div className="flex gap-1.5 sm:gap-2">
+                    <button type="button" onClick={() => shiftDate(-stepDays)} className={stepButtonClass} aria-label={`이전 ${stepUnit}`} title={`이전 ${stepUnit}`}>
+                      <span aria-hidden="true">◀</span>
+                    </button>
+                    <input
+                      id="meal-date"
+                      type="date"
+                      value={formatDateForInput(selectedDate)}
+                      onChange={(e) => {
+                        if (!e.target.value) return; // 날짜를 지우면 무시
+                        // 로컬 시간 기준으로 날짜 생성
+                        const [year, month, day] = e.target.value.split('-').map(Number);
+                        const newDate = new Date(year, month - 1, day);
+                        if (isNaN(newDate.getTime())) return;
+                        changeDate(newDate);
+                      }}
+                      className={`${inputBaseClass} min-w-0 px-2 sm:px-4`}
+                    />
+                    <button type="button" onClick={() => shiftDate(stepDays)} className={stepButtonClass} aria-label={`다음 ${stepUnit}`} title={`다음 ${stepUnit}`}>
+                      <span aria-hidden="true">▶</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => changeDate(new Date())}
+                      className="shrink-0 px-2 sm:px-3 rounded-xl border-2 border-purple-200 bg-white text-purple-700 font-bold text-sm active:scale-95 transition-all"
+                    >
+                      오늘
+                    </button>
+                  </div>
                 </div>
               </div>
-              
+
               <div className="flex gap-2 sm:gap-4 mb-4 sm:mb-6">
                 <button
+                  type="button"
                   onClick={() => {
                     setViewMode('daily');
                     setWeeklyData([]);
@@ -746,15 +1030,17 @@ const SchoolLunchApp = () => {
                     fetchMealData(selectedDate);
                   }}
                   disabled={loading}
+                  aria-pressed={viewMode === 'daily'}
                   className={`flex-1 py-3 sm:py-4 px-2 sm:px-4 rounded-xl font-bold text-sm sm:text-lg transition-all active:scale-95 ${
-                    viewMode === 'daily' 
-                      ? 'bg-gradient-to-r from-purple-400 to-pink-400 text-white shadow-lg' 
+                    viewMode === 'daily'
+                      ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg'
                       : 'bg-gray-200 text-gray-700 active:bg-gray-300'
                   }`}
                 >
                   🍱 일별 급식
                 </button>
                 <button
+                  type="button"
                   onClick={() => {
                     setViewMode('weekly');
                     setMealData(null);
@@ -762,23 +1048,24 @@ const SchoolLunchApp = () => {
                     fetchWeeklyData(selectedDate);
                   }}
                   disabled={loading}
+                  aria-pressed={viewMode === 'weekly'}
                   className={`flex-1 py-3 sm:py-4 px-2 sm:px-4 rounded-xl font-bold text-sm sm:text-lg transition-all active:scale-95 ${
-                    viewMode === 'weekly' 
-                      ? 'bg-gradient-to-r from-purple-400 to-pink-400 text-white shadow-lg' 
+                    viewMode === 'weekly'
+                      ? 'bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-lg'
                       : 'bg-gray-200 text-gray-700 active:bg-gray-300'
                   }`}
                 >
                   📅 주간 급식
                 </button>
-                
+
               </div>
             </div>
 
 
             {/* 로딩 중 */}
             {loading && (
-              <div className="rounded-3xl shadow-xl p-8 sm:p-16 text-center" style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)' }}>
-                <div className="text-5xl sm:text-7xl mb-4 sm:mb-6 emoji-float">🍱</div>
+              <div className="rounded-3xl shadow-xl p-8 sm:p-16 text-center" style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)' }} role="status">
+                <div className="text-5xl sm:text-7xl mb-4 sm:mb-6 emoji-float" aria-hidden="true">🍱</div>
                 <p className="text-lg sm:text-2xl font-bold text-gray-600">급식 정보를 불러오는 중...</p>
               </div>
             )}
@@ -792,35 +1079,63 @@ const SchoolLunchApp = () => {
                     <div className="flex-1">
                       <h2 className="text-xl sm:text-3xl font-bold gradient-text mb-2">{mealData.SCHUL_NM}</h2>
                       <p className="text-xs sm:text-sm text-gray-600">
-                        {selectedDate.toLocaleDateString('ko-KR', { 
-                          year: 'numeric', 
-                          month: 'long', 
+                        {selectedDate.toLocaleDateString('ko-KR', {
+                          year: 'numeric',
+                          month: 'long',
                           day: 'numeric',
                           weekday: 'long'
                         })}
                       </p>
                     </div>
-                    <div className="text-4xl emoji-float">🍽️</div>
+                    <div className="text-4xl emoji-float" aria-hidden="true">🍽️</div>
                   </div>
 
                   <div className="space-y-4 mb-6">
                     <h3 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
-                      <span className="text-3xl">✨</span>
+                      <span className="text-3xl" aria-hidden="true">✨</span>
                       오늘의 메뉴
                     </h3>
-                    {(mealData.DDISH_NM || '').split('<br/>').map((dish, idx) => {
-                      const cleanDish = dish.replace(/\([^)]*\)/g, '').trim();
-                      const emoji = getFoodEmoji(cleanDish);
-                      return (
-                        <div key={idx} className="flex items-start gap-3 p-3 bg-gradient-to-r from-pink-50 to-purple-50 rounded-xl">
-                          <span className="text-2xl">{emoji}</span>
-                          <span 
-                            className="text-lg flex-1"
-                            dangerouslySetInnerHTML={{ __html: highlightAllergens(dish) }}
-                          />
-                        </div>
-                      );
-                    })}
+                    {dailyMine.length > 0 && (
+                      <p className="p-3 rounded-xl bg-red-50 border-2 border-red-300 text-red-800 font-bold break-keep">
+                        ⚠️ 내 알레르기 식품이 들어 있어요: {dailyMine.map(allergenName).join(', ')}
+                      </p>
+                    )}
+                    <ul className="space-y-4">
+                      {dailyDishes.map((dish, idx) => {
+                        const danger = hasMine(dish);
+                        return (
+                          <li key={idx} className={`flex items-start gap-3 p-3 rounded-xl ${
+                            danger ? 'bg-red-50 ring-2 ring-red-300' : 'bg-gradient-to-r from-pink-50 to-purple-50'
+                          }`}>
+                            <span className="text-2xl" aria-hidden="true">{getFoodEmoji(dish.name)}</span>
+                            <span className="text-lg flex-1 min-w-0">
+                              <span className={danger ? 'font-bold text-red-800' : ''}>{dish.name}</span>
+                              {dish.allergens.length > 0 && (
+                                <span className="inline-flex flex-wrap gap-1 ml-2 align-middle">
+                                  <span className="sr-only">알레르기:</span>
+                                  {dish.allergens.map(n => (
+                                    <span key={n} className={isMine(n) ? 'allergen allergen-mine' : 'allergen'} title={`알레르기 ${n}번`}>
+                                      {allergenName(n)}
+                                    </span>
+                                  ))}
+                                </span>
+                              )}
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {dailyDishes.some(d => d.allergens.length > 0) && (
+                      <details className="text-sm text-gray-700">
+                        <summary className="cursor-pointer font-bold text-purple-700 py-2">알레르기 번호 안내</summary>
+                        <p className="mt-1 mb-2">메뉴 옆 이름표는 나이스 급식 정보의 알레르기 번호를 풀어 쓴 것이에요. ⚙️ 설정에서 내 알레르기를 고르면 그 메뉴를 빨갛게 표시해요.</p>
+                        <ol className="grid grid-cols-2 sm:grid-cols-4 gap-1">
+                          {ALLERGENS.map((name, i) => (
+                            <li key={name} className={isMine(i + 1) ? 'font-bold text-red-800' : ''}>{i + 1}. {name}</li>
+                          ))}
+                        </ol>
+                      </details>
+                    )}
                   </div>
                 </div>
 
@@ -831,24 +1146,24 @@ const SchoolLunchApp = () => {
                     {mealData.ORPLC_INFO && (
                       <div className="lg:col-span-2">
                         <h3 className="text-xl font-bold mb-4 text-gray-800 flex items-center gap-2">
-                          <span className="text-2xl">🌾</span>
+                          <span className="text-2xl" aria-hidden="true">🌾</span>
                           원산지 정보
                         </h3>
                         <div className="grid grid-cols-2 gap-2 text-sm text-gray-700">
-                          {mealData.ORPLC_INFO.split('<br/>').map((origin, idx) => (
+                          {mealData.ORPLC_INFO.split(/<br\s*\/?>/i).map((origin, idx) => (
                             <div key={idx} className="p-2 bg-gradient-to-r from-green-50 to-blue-50 rounded-lg">
-                              {origin}
+                              {decodeEntities(origin)}
                             </div>
                           ))}
                         </div>
                       </div>
                     )}
-                    
+
                     {/* 칼로리 */}
                     {mealData.CAL_INFO && (
                       <div className="text-center flex flex-col justify-center">
                         <h3 className="text-2xl font-bold mb-4 gradient-text">🔥 칼로리</h3>
-                        <div className="text-6xl font-bold text-orange-500">
+                        <div className="text-6xl font-bold text-orange-700">
                           {mealData.CAL_INFO.replace(' Kcal', '')}
                         </div>
                         <div className="text-xl text-gray-600 mt-2">Kcal</div>
@@ -862,13 +1177,13 @@ const SchoolLunchApp = () => {
             {/* 조회 실패 (일별·주간 공통) */}
             {!loading && fetchError && selectedSchool && (
               <div className="rounded-3xl shadow-xl p-8 sm:p-12 text-center mb-4 sm:mb-6" style={cardStyle} role="alert">
-                <div className="text-6xl mb-4">😢</div>
+                <div className="text-6xl mb-4" aria-hidden="true">😢</div>
                 <p className="text-2xl font-bold text-gray-600 mb-2">급식 정보를 불러오지 못했어요</p>
-                <p className="text-gray-500 mb-6">{fetchError}</p>
+                <p className="text-gray-600 mb-6">{fetchError}</p>
                 <button
                   type="button"
                   onClick={() => refetchCurrentView()}
-                  className="py-3 px-6 rounded-xl font-bold text-white bg-gradient-to-r from-purple-400 to-pink-400 shadow-lg transition-all active:scale-95"
+                  className="py-3 px-6 rounded-xl font-bold text-white bg-gradient-to-r from-purple-600 to-pink-600 shadow-lg transition-all active:scale-95"
                 >
                   🔄 다시 시도
                 </button>
@@ -878,18 +1193,18 @@ const SchoolLunchApp = () => {
             {/* 아직 조회 전 안내 */}
             {!loading && !fetchError && !hasQueried && selectedSchool && (
               <div className="rounded-3xl shadow-xl p-8 sm:p-12 text-center mb-4 sm:mb-6" style={cardStyle}>
-                <div className="text-6xl mb-4 emoji-float">🍱</div>
+                <div className="text-6xl mb-4 emoji-float" aria-hidden="true">🍱</div>
                 <p className="text-xl sm:text-2xl font-bold text-gray-600 mb-2">📅 날짜를 고르고 일별 급식 버튼을 눌러 보세요</p>
-                <p className="text-gray-500">📅 주간 급식 버튼을 누르면 한 주 메뉴를 한눈에 볼 수 있어요</p>
+                <p className="text-gray-600">📅 주간 급식 버튼을 누르면 한 주 메뉴를 한눈에 볼 수 있어요</p>
               </div>
             )}
 
             {/* 급식 정보 없음 */}
             {viewMode === 'daily' && !loading && !fetchError && hasQueried && !mealData && selectedSchool && (
               <div className="rounded-3xl shadow-xl p-12 text-center" style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)' }}>
-                <div className="text-6xl mb-4">🍽️</div>
+                <div className="text-6xl mb-4" aria-hidden="true">🍽️</div>
                 <p className="text-2xl font-bold text-gray-600 mb-2">급식 정보가 없습니다</p>
-                <p className="text-gray-500">다른 날짜를 선택해주세요</p>
+                <p className="text-gray-600">다른 날짜를 선택해주세요</p>
               </div>
             )}
 
@@ -898,13 +1213,25 @@ const SchoolLunchApp = () => {
               <div className="rounded-3xl shadow-xl p-6 mb-6" style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(254, 249, 240, 0.98) 100%)', backdropFilter: 'blur(10px)', border: '1px solid rgba(255, 255, 255, 0.5)' }}>
                 <div className="mb-6">
                   <h3 className="text-2xl font-bold gradient-text flex items-center gap-2">
-                    <span className="text-3xl">📅</span>
+                    <span className="text-3xl" aria-hidden="true">📅</span>
                     {weekTitle()}
                   </h3>
                   {selectedSchool && (
                     <p className="text-sm text-gray-600 mt-1">🏫 {selectedSchool.name} · 급식이 있는 날을 누르면 자세히 볼 수 있어요</p>
                   )}
                 </div>
+                {weekFailed && (
+                  <div className="mb-4 p-3 rounded-xl bg-red-50 border-2 border-red-200 text-sm text-red-800 flex flex-wrap items-center justify-between gap-2" role="alert">
+                    <span>😢 일부 날짜의 급식을 불러오지 못했어요</span>
+                    <button
+                      type="button"
+                      onClick={() => fetchWeeklyData()}
+                      className="py-2 px-4 rounded-lg font-bold text-white bg-gradient-to-r from-purple-600 to-pink-600 active:scale-95 transition-all"
+                    >
+                      🔄 다시 시도
+                    </button>
+                  </div>
+                )}
                 <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4">
                   {weeklyData.map((item, idx) => (
                     <button
@@ -914,7 +1241,7 @@ const SchoolLunchApp = () => {
                       className={`block w-full min-w-0 text-left p-4 rounded-xl transition-all ${
                         item.data
                           ? 'bg-gradient-to-br from-pink-50 to-purple-50 hover:shadow-lg cursor-pointer focus:outline-none focus:ring-4 focus:ring-purple-300'
-                          : 'bg-gray-100 cursor-default'
+                          : item.failed ? 'bg-red-50 cursor-default' : 'bg-gray-100 cursor-default'
                       }`}
                       onClick={() => item.data && openDayFromWeek(item.date)}
                     >
@@ -928,18 +1255,20 @@ const SchoolLunchApp = () => {
                       </div>
                       {item.data ? (
                         <div className="space-y-1">
-                          {(item.data.DDISH_NM || '').split('<br/>').map((dish, i) => {
-                            const emoji = getFoodEmoji(dish);
+                          {parseDishes(item.data.DDISH_NM).map((dish, i) => {
+                            const danger = hasMine(dish);
                             return (
-                              <div key={i} className="text-xs truncate flex items-center gap-1">
-                                <span>{emoji}</span>
-                                <span>{dish.replace(/\([^)]*\)/g, '')}</span>
+                              <div key={i} className={`text-xs truncate flex items-center gap-1 ${danger ? 'font-bold text-red-800' : ''}`}>
+                                <span aria-hidden="true">{danger ? '⚠️' : getFoodEmoji(dish.name)}</span>
+                                <span className="truncate">{dish.name}</span>
                               </div>
                             );
                           })}
                         </div>
+                      ) : item.failed ? (
+                        <div className="text-xs text-red-800 text-center">불러오지 못했어요</div>
                       ) : (
-                        <div className="text-xs text-gray-400 text-center">급식없음</div>
+                        <div className="text-xs text-gray-600 text-center">급식없음</div>
                       )}
                     </button>
                   ))}
@@ -947,6 +1276,13 @@ const SchoolLunchApp = () => {
               </div>
             )}
 
+      </div>
+
+      {/* 잠깐 뜨는 안내 */}
+      <div className="fixed bottom-4 left-0 right-0 flex justify-center px-4 pointer-events-none" style={{ zIndex: 60 }} role="status" aria-live="polite">
+        {toast && (
+          <div className="max-w-md px-5 py-3 rounded-2xl bg-gray-900 text-white text-sm font-bold shadow-2xl">{toast}</div>
+        )}
       </div>
     </div>
   );
