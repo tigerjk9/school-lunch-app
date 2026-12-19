@@ -141,7 +141,8 @@ const parseDishes = (ddish) => (ddish || '').split(/<br\s*\/?>/i).map((raw) => {
   };
   const name = decodeEntities(raw.replace(/<[^>]*>/g, ''))
     .replace(/\(\s*(\d[\d.,\s]*)\)/g, (m, g) => (take(g) ? ' ' : m))
-    .replace(/(^|[^\d.])((?:\d{1,2}\.)+\d{0,2})\s*$/, (m, pre, g) => (take(g) ? pre : m))
+    // 괄호 없는 번호는 마침표로 끝나는 번호열('2.', '1.5.6.')만 인정한다. '주스 1.5' 같은 소수는 메뉴명으로 둔다
+    .replace(/(^|[^\d.])((?:\d{1,2}\.)+)\s*$/, (m, pre, g) => (take(g) ? pre : m))
     .replace(/\s+/g, ' ')
     .trim();
   return { name, allergens: [...nums].sort((a, b) => a - b) };
@@ -197,6 +198,7 @@ const useSchoolSearch = (pSize) => {
 };
 
 // 영역 바깥을 누르면 닫기 (검색 결과·안내)
+// pointerdown이 아니라 click에서 닫는다: 누른 버튼이 먼저 동작한 뒤 닫혀야 레이아웃이 밀려 클릭이 빗나가지 않는다
 const useOutsideClose = (ref, active, onClose) => {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -205,8 +207,8 @@ const useOutsideClose = (ref, active, onClose) => {
     const onDown = (e) => {
       if (ref.current && !ref.current.contains(e.target)) closeRef.current();
     };
-    document.addEventListener('pointerdown', onDown);
-    return () => document.removeEventListener('pointerdown', onDown);
+    document.addEventListener('click', onDown);
+    return () => document.removeEventListener('click', onDown);
   }, [active]);
 };
 
@@ -349,6 +351,7 @@ const SchoolLunchApp = () => {
   const [toast, setToast] = useState(null);
   const toastTimerRef = useRef(null);
   const mealReqRef = useRef(0); // 급식 요청 번호 (가장 최근 요청만 반영)
+  const shownWeekRef = useRef(null); // 지금 화면에 빠짐없이 표시된 주의 시작일(ms). 조회 중·실패·다른 보기면 null
   const schoolSearch = useSchoolSearch(100);
   const settingsSearch = useSchoolSearch(20);
   const schoolInputRef = useRef(null);
@@ -446,6 +449,7 @@ const SchoolLunchApp = () => {
   // 진행 중인 급식 요청을 무효로 만들어 늦게 온 응답이 화면을 덮지 못하게
   const cancelMealRequests = () => {
     mealReqRef.current++;
+    shownWeekRef.current = null;
     setLoading(false);
   };
 
@@ -463,6 +467,7 @@ const SchoolLunchApp = () => {
     }
 
     const reqId = ++mealReqRef.current;
+    shownWeekRef.current = null;
     setLoading(true);
     setFetchError(null);
     setHasQueried(true);
@@ -487,6 +492,7 @@ const SchoolLunchApp = () => {
     }
 
     const reqId = ++mealReqRef.current;
+    shownWeekRef.current = null;
     setLoading(true);
     setFetchError(null);
     setHasQueried(true);
@@ -506,6 +512,7 @@ const SchoolLunchApp = () => {
       setWeeklyData(days.map((d, i) => (results[i].status === 'fulfilled'
         ? { date: d, data: pickLunch(results[i].value) }
         : { date: d, data: null, failed: true })));
+      if (failed.length === 0) shownWeekRef.current = start.getTime();
     }
     setLoading(false);
   };
@@ -523,10 +530,9 @@ const SchoolLunchApp = () => {
     if (viewMode === 'daily') {
       fetchMealData(newDate);
     } else {
-      // 주간 보기: 다른 주(또는 아직 표가 없거나 일부 실패)면 그 주를 다시 조회
-      const sameWeek = weeklyData.length > 0 && !fetchError && !weeklyData.some(d => d.failed)
-        && weekStartOf(newDate).getTime() === weeklyData[0].date.getTime();
-      if (!sameWeek) fetchWeeklyData(newDate);
+      // 주간 보기: 같은 주가 이미 빠짐없이 표시돼 있을 때만 건너뛴다.
+      // 조회 중(다른 주를 받는 중)이거나 일부 실패면 그 주를 다시 조회해 진행 중인 요청을 무효로 만든다
+      if (shownWeekRef.current !== weekStartOf(newDate).getTime()) fetchWeeklyData(newDate);
     }
   };
 
@@ -1090,7 +1096,7 @@ const SchoolLunchApp = () => {
                       오늘의 메뉴
                     </h3>
                     {dailyMine.length > 0 && (
-                      <p className="p-3 rounded-xl bg-red-50 border-2 border-red-300 text-red-800 font-bold">
+                      <p className="p-3 rounded-xl bg-red-50 border-2 border-red-300 text-red-800 font-bold break-keep">
                         ⚠️ 내 알레르기 식품이 들어 있어요: {dailyMine.map(allergenName).join(', ')}
                       </p>
                     )}

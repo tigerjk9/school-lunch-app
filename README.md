@@ -122,7 +122,7 @@ const NEIS_API_KEY = '여기에_발급받은_키_입력';
 
 ```
 school-lunch-app/
-├── index.html              # 메인 애플리케이션
+├── index.html              # 메인 애플리케이션 (최적화 버전)
 ├── lunch-background.png    # 배경 이미지 (선택사항)
 └── README.md              # 이 파일
 ```
